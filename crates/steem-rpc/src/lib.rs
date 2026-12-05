@@ -66,6 +66,10 @@ impl RpcClient {
 
     /// Call any JSON-RPC method and deserialize its `result`.
     pub fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, RpcError> {
+        self.send(method, params)
+    }
+
+    fn send<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, RpcError> {
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -103,7 +107,9 @@ impl RpcClient {
     }
 
     pub fn get_chain_id(&self) -> Result<ChainId, RpcError> {
-        let version: Version = self.call("condenser_api.get_version", json!([]))?;
+        // `condenser_api.get_version` hides the chain id. The appbase call
+        // returns it, but requires object params rather than an empty array.
+        let version: Version = self.send("database_api.get_version", json!({}))?;
         ChainId::from_hex(&version.chain_id)
             .map_err(|error| RpcError::InvalidResponse(error.to_string()))
     }
@@ -191,6 +197,19 @@ mod tests {
                 .recover_public_keys(&ChainId::MAINNET)
                 .expect("recover"),
             vec![key.public_key().expect("public key")]
+        );
+    }
+
+    /// `condenser_api.get_version` omits the chain id; the appbase call must
+    /// return it. Run with `cargo test -p steem-rpc -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_testnet_chain_id() {
+        let client = RpcClient::new("https://testapi.moecki.online").expect("client");
+        let chain_id = client.get_chain_id().expect("chain id");
+        assert_eq!(
+            chain_id.to_hex(),
+            "18dcf0a285365fc58b71f18b3d3fec954aa0c141c44e4e5cb4cf777b9eab274e"
         );
     }
 }
