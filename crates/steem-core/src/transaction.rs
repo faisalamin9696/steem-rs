@@ -147,6 +147,13 @@ impl Transaction {
     }
 
     pub fn to_json_value(&self) -> serde_json::Value {
+        self.to_json_value_with_prefix("STM")
+    }
+
+    /// JSON form used for RPC calls. `prefix` is `STM` on mainnet and `TST`
+    /// on the Steem testnet; the chain rejects `account_update` keys that use
+    /// the wrong prefix even though the underlying key is identical.
+    pub fn to_json_value_with_prefix(&self, prefix: &str) -> serde_json::Value {
         json!({
             "ref_block_num": self.ref_block_num,
             "ref_block_prefix": self.ref_block_prefix,
@@ -154,7 +161,7 @@ impl Transaction {
             "operations": self
                 .operations
                 .iter()
-                .map(Operation::to_tuple)
+                .map(|operation| operation.to_tuple_with_prefix(prefix))
                 .collect::<Vec<_>>(),
             "extensions": self.extensions,
         })
@@ -174,7 +181,11 @@ impl SignedTransaction {
     }
 
     pub fn to_json_value(&self) -> serde_json::Value {
-        let mut value = self.transaction.to_json_value();
+        self.to_json_value_with_prefix("STM")
+    }
+
+    pub fn to_json_value_with_prefix(&self, prefix: &str) -> serde_json::Value {
+        let mut value = self.transaction.to_json_value_with_prefix(prefix);
         value["signatures"] = json!(self
             .signatures
             .iter()
@@ -274,5 +285,44 @@ mod tests {
         let signed = vector_transaction().sign(&key, &ChainId::MAINNET).unwrap();
         let recovered = signed.recover_public_keys(&ChainId::MAINNET).unwrap();
         assert_eq!(recovered, vec![key.public_key().unwrap()]);
+    }
+
+    /// `account_update` carries a base58 public key. The JSON sent to a node
+    /// must use that chain's prefix, or the node rejects it
+    /// (`base58str.substr(0, prefix_len) == prefix`).
+    #[test]
+    fn account_update_json_uses_the_requested_prefix() {
+        let key =
+            PrivateKey::from_wif("5KBVDxspWUB59evtsGy19euUbV2HmujS6DUMHU62XUMsDCoPdWS").unwrap();
+        let public = key.public_key().unwrap();
+        let transaction = Transaction::new(
+            1,
+            2,
+            "2026-11-10T12:00:00",
+            vec![Operation::AccountUpdate {
+                account: "alice".to_string(),
+                owner: None,
+                active: None,
+                posting: None,
+                memo_key: public,
+                json_metadata: "{}".to_string(),
+            }],
+        );
+
+        let mainnet = transaction.to_json_value_with_prefix("STM");
+        let testnet = transaction.to_json_value_with_prefix("TST");
+        let mainnet_key = mainnet["operations"][0][1]["memo_key"].as_str().unwrap();
+        let testnet_key = testnet["operations"][0][1]["memo_key"].as_str().unwrap();
+        assert!(mainnet_key.starts_with("STM"));
+        assert!(testnet_key.starts_with("TST"));
+        assert_eq!(&mainnet_key[3..], &testnet_key[3..]);
+        // The digest is over the binary form, so it must not depend on JSON.
+        assert_eq!(
+            transaction.digest(&ChainId::MAINNET).unwrap(),
+            Transaction::from_json_value(&testnet)
+                .unwrap()
+                .digest(&ChainId::MAINNET)
+                .unwrap()
+        );
     }
 }

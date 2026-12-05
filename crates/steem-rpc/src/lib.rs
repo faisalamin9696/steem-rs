@@ -127,9 +127,20 @@ impl RpcClient {
         &self,
         transaction: &SignedTransaction,
     ) -> Result<Value, RpcError> {
+        self.broadcast_transaction_with_prefix(transaction, "STM")
+    }
+
+    /// Broadcast with an explicit chain public-key prefix (`STM` mainnet,
+    /// `TST` testnet). Needed for `account_update`, whose key fields are
+    /// parsed from base58 by the node.
+    pub fn broadcast_transaction_with_prefix(
+        &self,
+        transaction: &SignedTransaction,
+        prefix: &str,
+    ) -> Result<Value, RpcError> {
         self.call(
             "condenser_api.broadcast_transaction",
-            json!([transaction.to_json_value()]),
+            json!([transaction.to_json_value_with_prefix(prefix)]),
         )
     }
 
@@ -138,9 +149,17 @@ impl RpcClient {
         &self,
         transaction: &SignedTransaction,
     ) -> Result<Value, RpcError> {
+        self.broadcast_transaction_synchronous_with_prefix(transaction, "STM")
+    }
+
+    pub fn broadcast_transaction_synchronous_with_prefix(
+        &self,
+        transaction: &SignedTransaction,
+        prefix: &str,
+    ) -> Result<Value, RpcError> {
         self.call(
             "condenser_api.broadcast_transaction_synchronous",
-            json!([transaction.to_json_value()]),
+            json!([transaction.to_json_value_with_prefix(prefix)]),
         )
     }
 }

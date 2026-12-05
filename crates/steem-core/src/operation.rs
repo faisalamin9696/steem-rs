@@ -190,6 +190,12 @@ impl Operation {
     }
 
     pub fn to_json_value(&self) -> serde_json::Value {
+        self.to_json_value_with_prefix("STM")
+    }
+
+    /// JSON form of the operation payload. `prefix` is the chain's public-key
+    /// prefix: `STM` on mainnet, `TST` on the Steem testnet.
+    pub fn to_json_value_with_prefix(&self, prefix: &str) -> serde_json::Value {
         use serde_json::json;
         match self {
             Operation::Vote {
@@ -255,7 +261,7 @@ impl Operation {
                 "owner": owner,
                 "active": active,
                 "posting": posting,
-                "memo_key": memo_key,
+                "memo_key": memo_key.to_string_with_prefix(prefix),
                 "json_metadata": json_metadata,
             }),
             Operation::AccountWitnessVote {
@@ -407,7 +413,11 @@ impl Operation {
 
     /// `[name, payload]`, matching Steem's JSON operation tuple.
     pub fn to_tuple(&self) -> serde_json::Value {
-        serde_json::json!([self.name(), self.to_json_value()])
+        self.to_tuple_with_prefix("STM")
+    }
+
+    pub fn to_tuple_with_prefix(&self, prefix: &str) -> serde_json::Value {
+        serde_json::json!([self.name(), self.to_json_value_with_prefix(prefix)])
     }
 
     pub(crate) fn serialize(&self, encoder: &mut Encoder) {
