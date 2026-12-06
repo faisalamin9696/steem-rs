@@ -2,6 +2,16 @@
 
 All notable changes to this workspace are documented here.
 
+## 0.1.3 - 2026-12-06
+
+### Changed
+
+- Replaced the `chrono` dependency in `steem-core` with a built-in UTC date
+  parser/formatter for transaction expirations, clearing RUSTSEC-2026-0543
+  (unmaintained) with no API change.
+- Raised `url` to 2.5.9 in the lockfile, clearing RUSTSEC-2026-0592 (stack
+  overflow in `Url::origin()`).
+
 ## 0.1.2 - 2026-11-10
 
 ### Added
