@@ -101,16 +101,12 @@ impl Transaction {
     }
 
     pub fn expiration_timestamp(&self) -> Result<u32> {
-        let trimmed = self.expiration.trim_end_matches('Z');
-        let parsed = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S")
-            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f"))
-            .map_err(|_| {
-                Error::InvalidTransaction(format!(
-                    "expiration {:?} must be YYYY-MM-DDTHH:MM:SS",
-                    self.expiration
-                ))
-            })?;
-        let timestamp = parsed.and_utc().timestamp();
+        let timestamp = parse_chain_time(&self.expiration).map_err(|_| {
+            Error::InvalidTransaction(format!(
+                "expiration {:?} must be YYYY-MM-DDTHH:MM:SS",
+                self.expiration
+            ))
+        })?;
         u32::try_from(timestamp).map_err(|_| {
             Error::InvalidTransaction("expiration is outside the uint32 range".to_string())
         })
@@ -206,12 +202,116 @@ impl SignedTransaction {
 
 /// Add `minutes` to a chain time string (`YYYY-MM-DDTHH:MM:SS`).
 pub fn expiration_from_chain_time(chain_time: &str, minutes: u32) -> Result<String> {
-    let trimmed = chain_time.trim_end_matches('Z');
-    let parsed = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f"))
+    let timestamp = parse_chain_time(chain_time)
         .map_err(|_| Error::InvalidTransaction(format!("invalid chain time {chain_time:?}")))?;
-    let expiration = parsed + chrono::Duration::minutes(minutes as i64);
-    Ok(expiration.format("%Y-%m-%dT%H:%M:%S").to_string())
+    Ok(format_chain_time(timestamp + i64::from(minutes) * 60))
+}
+
+/// Parse a chain timestamp (`YYYY-MM-DDTHH:MM:SS`, optional `Z` and fractional
+/// seconds) into Unix seconds. The wire format has second precision, so any
+/// fraction is truncated.
+fn parse_chain_time(value: &str) -> std::result::Result<i64, ()> {
+    let trimmed = value.trim_end_matches('Z');
+    let (base, fraction) = match trimmed.split_once('.') {
+        Some((base, fraction)) => (base, Some(fraction)),
+        None => (trimmed, None),
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+    }
+    if !base.is_ascii() || base.len() != 19 {
+        return Err(());
+    }
+    let bytes = base.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return Err(());
+    }
+
+    let year: i64 = base.get(0..4).ok_or(())?.parse().map_err(|_| ())?;
+    let month: u32 = base.get(5..7).ok_or(())?.parse().map_err(|_| ())?;
+    let day: u32 = base.get(8..10).ok_or(())?.parse().map_err(|_| ())?;
+    let hour: u32 = base.get(11..13).ok_or(())?.parse().map_err(|_| ())?;
+    let minute: u32 = base.get(14..16).ok_or(())?.parse().map_err(|_| ())?;
+    let second: u32 = base.get(17..19).ok_or(())?.parse().map_err(|_| ())?;
+
+    if !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return Err(());
+    }
+
+    let days = days_from_civil(year, month, day);
+    Ok(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
+}
+
+fn format_chain_time(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let seconds = timestamp.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds / 3_600;
+    let minute = (seconds % 3_600) / 60;
+    let second = seconds % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u32,
+        day as u32,
+    )
 }
 
 fn parse_ref_block_prefix(head_block_id: &str) -> Result<u32> {
@@ -264,6 +364,36 @@ mod tests {
         assert_eq!(
             hex::encode(transaction.digest(&ChainId::MAINNET).unwrap()),
             "f34cede61c92ea5431c7f90e0ed5c52d97f8d8ba8a4ccc7992e26d4abfb076d2"
+        );
+    }
+
+    #[test]
+    fn expiration_parses_to_unix_seconds() {
+        assert_eq!(
+            vector_transaction().expiration_timestamp().unwrap(),
+            1_794_312_000
+        );
+        // Fractional seconds and the trailing Z are accepted and truncated.
+        assert_eq!(
+            Transaction::new(1, 2, "2026-11-10T12:00:00.987Z", Vec::new())
+                .expiration_timestamp()
+                .unwrap(),
+            1_794_312_000
+        );
+        assert!(Transaction::new(1, 2, "not-a-date", Vec::new())
+            .expiration_timestamp()
+            .is_err());
+    }
+
+    #[test]
+    fn expiration_from_chain_time_handles_month_and_leap_boundaries() {
+        assert_eq!(
+            expiration_from_chain_time("2026-12-31T23:59:59", 2).unwrap(),
+            "2027-01-01T00:01:59"
+        );
+        assert_eq!(
+            expiration_from_chain_time("2024-02-28T23:59:00", 1_440).unwrap(),
+            "2024-02-29T23:59:00"
         );
     }
 
